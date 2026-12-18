@@ -121,4 +121,74 @@ function backupData(){return JSON.stringify({version:2,...state},null,2)}
     showBackupFallback(text);
   });
   $('import').addEventListener('click',()=>$('file').click());$('file').addEventListener('change',async e=>{let file=e.target.files[0];if(!file)return;try{if(file.size>2000000)throw Error('ファイルが大きすぎます');let d=JSON.parse(await file.text());if(!d.records||typeof d.records!=='object'||Array.isArray(d.records))throw Error('形式が違います');if(!confirm('現在の通読記録を置き換えますか？'))return;state.records=d.records;state.deadline=typeof d.deadline==='string'?d.deadline:'';state.order=['modernOrder','tradOrder','eventOrder','canonicalOrder'].includes(d.order)?d.order:'modernOrder';state.today=d.today||null;$('order').value=state.order;$('deadline').value=state.deadline;save();render()}catch(err){$('notice').textContent='読込エラー：'+err.message}finally{e.target.value=''}});
-render();</script><script src="https://accounts.google.com/gsi/client" async defer></script></body></html>
+
+  // Google Drive: access token is kept only in memory.
+  const GOOGLE_CLIENT='991025856283-9vtp2s94765jelmbr60a786h8mk62nan.apps.googleusercontent.com';
+  const DRIVE_SCOPE='https://www.googleapis.com/auth/drive.file';
+  let googleClient=null,driveToken='',expiresAt=0,cloudDirty=false,cloudTimer=0,cloudBusy=false;
+  let folderId='',fileId='';
+  function cloudStatus(message){$('cloudStatus').textContent=message;}
+  function queueCloudBackup(){cloudDirty=true;clearTimeout(cloudTimer);if(driveToken)cloudTimer=setTimeout(()=>syncCloud(false),2500);}
+  function authorized(){return !!driveToken&&Date.now()<expiresAt-60000;}
+  function connectGoogle(){
+    cloudStatus('Google認証を確認しています…');
+    if(!window.google||!google.accounts||!google.accounts.oauth2){cloudStatus('診断：Google認証ライブラリを読み込めません。通信・コンテンツブロッカーをご確認ください。');return;}
+    try{
+      if(!googleClient)googleClient=google.accounts.oauth2.initTokenClient({client_id:GOOGLE_CLIENT,scope:DRIVE_SCOPE,
+        callback:r=>{if(r.error||!r.access_token){cloudStatus('認証失敗：'+(r.error||'トークンを取得できません'));return;}
+          driveToken=r.access_token;expiresAt=Date.now()+Number(r.expires_in||3500)*1000;
+          cloudStatus('Google接続成功。「今すぐ同期」で初回バックアップを保存してください。');},
+        error_callback:e=>cloudStatus('認証画面エラー：'+(e.type||'不明'))});
+      cloudStatus('Googleの認証画面を開いています…');googleClient.requestAccessToken({prompt:'consent'});
+    }catch(e){cloudStatus('認証開始エラー：'+e.message);}
+  }
+  async function drive(url,options={}){
+    if(!authorized())throw Error('Google接続が必要です。再接続してください。');
+    const response=await fetch(url,{...options,headers:{Authorization:'Bearer '+driveToken,...(options.headers||{})}});
+    if(!response.ok){let text='';try{text=(await response.json()).error?.message||''}catch(e){}throw Error('Drive '+response.status+' '+text)}
+    return response.json();
+  }
+  async function findFiles(query){const q=new URLSearchParams({q:query,fields:'files(id,name),nextPageToken',pageSize:'100'});return (await drive('https://www.googleapis.com/drive/v3/files?'+q)).files||[];}
+  async function createFile(metadata){return drive('https://www.googleapis.com/drive/v3/files?fields=id',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(metadata)});}
+  async function getBackupFile(create){
+    if(!folderId){const folders=await findFiles("name = '聖書通読アプリ_バックアップ' and mimeType = 'application/vnd.google-apps.folder' and trashed = false");
+      if(folders.length)folderId=folders[0].id;else if(create)folderId=(await createFile({name:'聖書通読アプリ_バックアップ',mimeType:'application/vnd.google-apps.folder'})).id;}
+    if(!folderId)return '';
+    if(!fileId){const files=await findFiles("name = '聖書通読_最新バックアップ.json' and '"+folderId+"' in parents and trashed = false");
+      if(files.length)fileId=files[0].id;else if(create)fileId=(await createFile({name:'聖書通読_最新バックアップ.json',mimeType:'application/json',parents:[folderId]})).id;}
+    return fileId;
+  }
+  async function syncCloud(manual){
+    if(cloudBusy)return;
+    if(!authorized()){cloudStatus('未同期：Googleへの再接続が必要です。端末内には保存されています。');return;}
+    if(!manual&&!cloudDirty)return;
+    cloudBusy=true;cloudStatus('Googleドライブに保存中…');
+    const snapshot=JSON.stringify(state);
+    try{const id=await getBackupFile(true);
+      await drive('https://www.googleapis.com/upload/drive/v3/files/'+encodeURIComponent(id)+'?uploadType=media&fields=id',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({version:2,...state,backupAt:new Date().toISOString()})});
+      cloudDirty=JSON.stringify(state)!==snapshot;
+      cloudStatus('クラウド保存成功：'+new Date().toLocaleString('ja-JP'));
+    }catch(e){cloudDirty=true;cloudStatus('保存失敗：'+e.message);}
+    finally{cloudBusy=false;if(cloudDirty&&authorized()){clearTimeout(cloudTimer);cloudTimer=setTimeout(()=>syncCloud(false),30000);}}
+  }
+  async function restoreCloud(){
+    if(!authorized()){cloudStatus('復元にはGoogle接続が必要です。');return;}
+    if(cloudBusy)return;
+    cloudBusy=true;
+    try{const id=await getBackupFile(false);if(!id)throw Error('バックアップが見つかりません');
+      const d=await drive('https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(id)+'?alt=media');
+      if(!d.records||typeof d.records!=='object'||Array.isArray(d.records))throw Error('データ形式が不正です');
+      if(!confirm('端末の通読記録をクラウドの内容で上書きしますか？'))return;
+      state.records=d.records;state.deadline=typeof d.deadline==='string'?d.deadline:'';
+      state.order=['canonicalOrder','tradOrder','modernOrder','eventOrder'].includes(d.order)?d.order:'canonicalOrder';state.today=d.today||null;
+      localStorage.setItem(KEY,JSON.stringify(state));$('deadline').value=state.deadline;$('order').value=state.order;render();cloudDirty=false;
+      cloudStatus('クラウドから復元しました。');
+    }catch(e){cloudStatus('復元失敗：'+e.message)}finally{cloudBusy=false;}
+  }
+  $('googleConnect').addEventListener('click',connectGoogle);
+  $('googleSync').addEventListener('click',()=>syncCloud(true));
+  $('googleRestore').addEventListener('click',restoreCloud);
+  window.addEventListener('online',()=>{if(cloudDirty&&authorized())syncCloud(false)});
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden&&cloudDirty&&authorized())syncCloud(false)});
+
+  render();</script><script src="https://accounts.google.com/gsi/client" async defer></script></body></html>
