@@ -130,9 +130,22 @@ function backupData(){return JSON.stringify({version:2,...state},null,2)}
   function cloudStatus(message){$('cloudStatus').textContent=message;}
   function queueCloudBackup(){cloudDirty=true;clearTimeout(cloudTimer);if(driveToken)cloudTimer=setTimeout(()=>syncCloud(false),2500);}
   function authorized(){return !!driveToken&&Date.now()<expiresAt-60000;}
+
+  let googleLoading=false;
+  function loadGoogleLibrary(){
+    if(window.google?.accounts?.oauth2){cloudStatus('Google認証の準備ができました。「Googleに接続」を押してください。');return;}
+    if(googleLoading)return;
+    googleLoading=true;
+    const tag=document.createElement('script');
+    tag.src='https://accounts.google.com/gsi/client';tag.async=true;
+    tag.onload=()=>{googleLoading=false;cloudStatus(window.google?.accounts?.oauth2?'Google認証の準備ができました。「Googleに接続」を押してください。':'認証プログラムの初期化が完了しませんでした。');};
+    tag.onerror=()=>{googleLoading=false;cloudStatus('Google認証プログラムの読み込みに失敗しました。Safariのコンテンツブロッカー等をご確認ください。');};
+    document.head.appendChild(tag);
+  }
+  window.addEventListener('load',loadGoogleLibrary);
   function connectGoogle(){
     cloudStatus('Google認証を確認しています…');
-    if(!window.google||!google.accounts||!google.accounts.oauth2){cloudStatus('診断：Google認証ライブラリを読み込めません。通信・コンテンツブロッカーをご確認ください。');return;}
+    if(!window.google||!google.accounts||!google.accounts.oauth2){cloudStatus('Google認証を準備中です。数秒後にもう一度押してください。');loadGoogleLibrary();return;}
     try{
       if(!googleClient)googleClient=google.accounts.oauth2.initTokenClient({client_id:GOOGLE_CLIENT,scope:DRIVE_SCOPE,
         callback:r=>{if(r.error||!r.access_token){cloudStatus('認証失敗：'+(r.error||'トークンを取得できません'));return;}
@@ -191,4 +204,4 @@ function backupData(){return JSON.stringify({version:2,...state},null,2)}
   window.addEventListener('online',()=>{if(cloudDirty&&authorized())syncCloud(false)});
   document.addEventListener('visibilitychange',()=>{if(!document.hidden&&cloudDirty&&authorized())syncCloud(false)});
 
-  render();</script><script src="https://accounts.google.com/gsi/client" async defer></script></body></html>
+  render();</script></body></html>
